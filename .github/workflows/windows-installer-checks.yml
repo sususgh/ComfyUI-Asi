@@ -1,0 +1,50 @@
+name: Windows installer detection checks
+
+on:
+  push:
+    branches:
+      - feat/windows10-11-auto-gpu-installer
+    paths:
+      - 'installer/windows/**'
+      - '.github/workflows/windows-installer-checks.yml'
+  pull_request:
+    paths:
+      - 'installer/windows/**'
+      - '.github/workflows/windows-installer-checks.yml'
+  workflow_dispatch:
+
+jobs:
+  powershell-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse PowerShell script
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'installer/windows/Detect-Gpu.ps1'),
+            [ref]$tokens,
+            [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+      - name: Run detection and validate JSON contract
+        shell: pwsh
+        run: |
+          $output = & ./installer/windows/Detect-Gpu.ps1 -Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $data = $output | ConvertFrom-Json
+          if ($data.SchemaVersion -ne 1) { throw 'Unexpected schema version' }
+          if (-not $data.Windows.Family) { throw 'Windows family missing' }
+          if (-not $data.Gpus -or $data.Gpus.Count -lt 1) { throw 'GPU inventory missing' }
+          if (-not $data.Selection.Backend) { throw 'Backend decision missing' }
+          if (-not $data.Performance.CpuName) { throw 'CPU model missing' }
+          if ($null -eq $data.Performance.RamGB) { throw 'RAM profile missing' }
+          if ($data.Selection.Backend -eq 'cpu' -and -not $data.Selection.PerformanceWarning) { throw 'CPU performance warning missing' }
+          if ($data.Selection.Backend -match 'candidate|check "OS=$($data.Windows.Family); backend=$($data.Selection.Backend)"
+ -and $data.Selection.AccelerationPossible -ne $false) { throw 'Unverified accelerator must not be reported as active' }
+          Write-Host "OS=$($data.Windows.Family); backend=$($data.Selection.Backend)"
