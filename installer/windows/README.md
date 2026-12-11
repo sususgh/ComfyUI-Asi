@@ -26,3 +26,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\installer\windows\Detect-G
 ```
 
 The JSON output is versioned with `SchemaVersion` for use by the installer UI and diagnostics.
+
+
+## Performance disclosure (required UI behavior)
+
+The installer and first-run screen must show hardware detection and performance as separate facts:
+
+- "Integrated graphics detected" means only that the adapter was identified. It does not mean GPU compute is supported.
+- CUDA, ROCm or Intel XPU may be shown as active only after a real PyTorch runtime probe successfully executes a small tensor operation on that device.
+- If the runtime probe fails, select CPU and visibly label the application "CPU mode".
+- CPU mode remains installable. The UI must warn: "The application can run in CPU mode, but AI generation and 3D reconstruction may be substantially slower than on a compatible GPU. Actual speed depends on CPU, RAM, model size and settings."
+- Do not display fabricated FPS, speed multipliers, GPU utilization, VRAM use or "GPU accelerated" badges.
+- Show CPU model, core/thread count, installed RAM and a conservative resource profile. Resource profiles are guidance only, not performance guarantees.
+- If memory is under 8 GB, warn that large models may fail to load or cause heavy paging. Recommend smaller models and closing other applications.
+- If memory is 8–16 GB or CPU core count is low, recommend smaller models, lower resolution and fewer simultaneous tasks.
+- Show the detected adapter name, vendor, driver version and the verified runtime backend separately.
+
+Windows 10 client support ended on 2025-10-14 for Home/Pro 22H2. The installer may still support compatible Windows 10 systems as requested, but must show a security notice and must not imply Microsoft still provides normal security updates. Windows 10 LTSC editions have separate lifecycle dates.
