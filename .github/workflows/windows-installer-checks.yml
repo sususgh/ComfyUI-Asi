@@ -42,4 +42,9 @@ jobs:
           if (-not $data.Windows.Family) { throw 'Windows family missing' }
           if (-not $data.Gpus -or $data.Gpus.Count -lt 1) { throw 'GPU inventory missing' }
           if (-not $data.Selection.Backend) { throw 'Backend decision missing' }
+          if (-not $data.Performance.CpuName) { throw 'CPU model missing' }
+          if ($null -eq $data.Performance.RamGB) { throw 'RAM profile missing' }
+          if ($data.Selection.Backend -eq 'cpu' -and -not $data.Selection.PerformanceWarning) { throw 'CPU performance warning missing' }
+          if ($data.Selection.Backend -match 'candidate|check "OS=$($data.Windows.Family); backend=$($data.Selection.Backend)"
+ -and $data.Selection.AccelerationPossible -ne $false) { throw 'Unverified accelerator must not be reported as active' }
           Write-Host "OS=$($data.Windows.Family); backend=$($data.Selection.Backend)"
