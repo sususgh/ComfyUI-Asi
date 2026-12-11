@@ -1,0 +1,133 @@
+[CmdletBinding()]
+param(
+    [switch]$Json
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Get-WindowsRelease {
+    $os = Get-CimInstance Win32_OperatingSystem
+    $version = [Environment]::OSVersion.Version
+    $caption = [string]$os.Caption
+    $build = [int]$os.BuildNumber
+
+    if ($build -lt 10240) { $family = 'unsupported' }
+    elseif ($build -lt 22000) { $family = 'windows10' }
+    else { $family = 'windows11' }
+
+    [pscustomobject]@{
+        Caption = $caption
+        Version = $version.ToString()
+        Build = $build
+        Family = $family
+        Supported = ($family -ne 'unsupported')
+    }
+}
+
+function Get-GpuInventory {
+    $items = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue)
+    $result = foreach ($gpu in $items) {
+        $pnp = [string]$gpu.PNPDeviceID
+        $name = [string]$gpu.Name
+        $vendor = 'unknown'
+        $vendorId = ''
+
+        if ($pnp -match 'VEN_([0-9A-Fa-f]{4})') {
+            $vendorId = $Matches[1].ToUpperInvariant()
+            switch ($vendorId) {
+                '10DE' { $vendor = 'nvidia' }
+                '1002' { $vendor = 'amd' }
+                '1022' { $vendor = 'amd' }
+                '8086' { $vendor = 'intel' }
+            }
+        }
+
+        if ($vendor -eq 'unknown') {
+            if ($name -match 'NVIDIA|GeForce|Quadro|RTX|GTX') { $vendor = 'nvidia' }
+            elseif ($name -match 'AMD|Radeon|FirePro') { $vendor = 'amd' }
+            elseif ($name -match 'Intel|Arc|UHD|Iris') { $vendor = 'intel' }
+        }
+
+        $kind = 'unknown'
+        if ($name -match 'UHD|Iris|Vega|Radeon Graphics|Graphics$|Integrated') { $kind = 'integrated' }
+        elseif ($name -match 'GeForce|RTX|GTX|Radeon RX|Arc A[0-9]') { $kind = 'discrete' }
+
+        [pscustomobject]@{
+            Name = $name
+            Vendor = $vendor
+            VendorId = $vendorId
+            Kind = $kind
+            DriverVersion = [string]$gpu.DriverVersion
+            PnpDeviceId = $pnp
+        }
+    }
+
+    if (-not $result) {
+        $result = @([pscustomobject]@{
+            Name = 'Microsoft Basic Display Adapter / no GPU detected'
+            Vendor = 'unknown'
+            VendorId = ''
+            Kind = 'unknown'
+            DriverVersion = ''
+            PnpDeviceId = ''
+        })
+    }
+
+    return @($result)
+}
+
+function Get-BackendDecision($Windows, $Gpus) {
+    $nvidia = @($Gpus | Where-Object Vendor -eq 'nvidia')
+    $amd = @($Gpus | Where-Object Vendor -eq 'amd')
+    $intel = @($Gpus | Where-Object Vendor -eq 'intel')
+
+    # Prefer vendor acceleration only when the OS/backend combination is supported.
+    # Otherwise use CPU; never install a mismatched CUDA/ROCm/XPU wheel.
+    if ($nvidia.Count -gt 0) {
+        $smi = Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue
+        if ($smi) {
+            try {
+                $null = & $smi.Source --query-gpu=name --format=csv,noheader 2>$null
+                if ($LASTEXITCODE -eq 0) {
+                    return [pscustomobject]@{ Backend='cuda'; Reason='NVIDIA driver and nvidia-smi are available.'; AccelerationPossible=$true }
+                }
+            } catch {}
+        }
+        return [pscustomobject]@{ Backend='cpu'; Reason='NVIDIA hardware found, but a working NVIDIA driver was not confirmed. CPU fallback selected.'; AccelerationPossible=$false }
+    }
+
+    if ($amd.Count -gt 0) {
+        if ($Windows.Family -eq 'windows11') {
+            return [pscustomobject]@{ Backend='amd-rocm'; Reason='AMD GPU found on Windows 11. Check the exact GPU/driver against the bundled ROCm-PyTorch compatibility list before enabling acceleration.'; AccelerationPossible=$true }
+        }
+        return [pscustomobject]@{ Backend='cpu'; Reason='AMD GPU found, but the selected ROCm Windows package targets Windows 11. CPU fallback selected on Windows 10.'; AccelerationPossible=$false }
+    }
+
+    if ($intel.Count -gt 0) {
+        return [pscustomobject]@{ Backend='intel-xpu'; Reason='Intel graphics found. XPU acceleration is conditional on a supported Intel GPU and current driver; installer must retain CPU fallback.'; AccelerationPossible=$true }
+    }
+
+    return [pscustomobject]@{ Backend='cpu'; Reason='No supported accelerator detected. CPU mode is available.'; AccelerationPossible=$false }
+}
+
+$windows = Get-WindowsRelease
+$gpus = Get-GpuInventory
+$decision = Get-BackendDecision -Windows $windows -Gpus $gpus
+
+$result = [pscustomobject]@{
+    SchemaVersion = 1
+    Windows = $windows
+    Gpus = $gpus
+    Selection = $decision
+}
+
+if ($Json) {
+    $result | ConvertTo-Json -Depth 6
+} else {
+    Write-Host "OS: $($windows.Caption) (build $($windows.Build))"
+    foreach ($gpu in $gpus) {
+        Write-Host ("GPU: {0} | vendor={1} | type={2} | driver={3}" -f $gpu.Name,$gpu.Vendor,$gpu.Kind,$gpu.DriverVersion)
+    }
+    Write-Host "Selected backend: $($decision.Backend)"
+    Write-Host "Reason: $($decision.Reason)"
+}
