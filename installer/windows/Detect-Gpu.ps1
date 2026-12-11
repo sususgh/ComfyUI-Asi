@@ -11,7 +11,7 @@ function Get-WindowsRelease {
     $caption = [string]$os.Caption
     $build = [int]$os.BuildNumber
 
-    if ($build -lt 19045) { $family = 'unsupported' }
+    if ($build -lt 19044) { $family = 'unsupported' }
     elseif ($build -lt 22000) { $family = 'windows10' }
     else { $family = 'windows11' }
 
@@ -76,6 +76,35 @@ function Get-GpuInventory {
     return @($result)
 }
 
+
+function Get-PerformanceProfile {
+    $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+    $memory = Get-CimInstance Win32_ComputerSystem
+    $ramGB = [math]::Round(([double]$memory.TotalPhysicalMemory / 1GB), 1)
+    $cores = [int]$cpu.NumberOfCores
+    $threads = [int]$cpu.NumberOfLogicalProcessors
+
+    if ($ramGB -lt 8) {
+        $tier = 'low-memory'
+        $message = 'Memory is below 8 GB. Large models may fail to load or use paging; use small models and close other applications.'
+    } elseif ($ramGB -lt 16 -or $cores -lt 4) {
+        $tier = 'entry'
+        $message = 'Entry-level system profile. Prefer smaller models, lower resolution and fewer simultaneous tasks.'
+    } else {
+        $tier = 'standard'
+        $message = 'System resources appear suitable for trying standard workflows; actual speed still depends on model size and the verified compute backend.'
+    }
+
+    [pscustomobject]@{
+        CpuName = [string]$cpu.Name
+        PhysicalCores = $cores
+        LogicalProcessors = $threads
+        RamGB = $ramGB
+        Tier = $tier
+        Message = $message
+    }
+}
+
 function Get-BackendDecision($Windows, $Gpus) {
     $nvidia = @($Gpus | Where-Object Vendor -eq 'nvidia')
     $amd = @($Gpus | Where-Object Vendor -eq 'amd')
@@ -113,11 +142,18 @@ function Get-BackendDecision($Windows, $Gpus) {
 $windows = Get-WindowsRelease
 $gpus = Get-GpuInventory
 $decision = Get-BackendDecision -Windows $windows -Gpus $gpus
+$performance = Get-PerformanceProfile
+
+if ($decision.Backend -ne 'cuda-candidate' -and $decision.Backend -ne 'amd-rocm-check' -and $decision.Backend -ne 'intel-xpu-check') {
+    $decision | Add-Member -NotePropertyName PerformanceWarning -NotePropertyValue 'CPU mode: the application can run, but AI generation and 3D reconstruction may be substantially slower than on a compatible GPU. Actual speed depends on CPU, RAM, model and settings.'
+}
+
 
 $result = [pscustomobject]@{
     SchemaVersion = 1
     Windows = $windows
     Gpus = $gpus
+    Performance = $performance
     Selection = $decision
 }
 
@@ -128,6 +164,10 @@ if ($Json) {
     foreach ($gpu in $gpus) {
         Write-Host ("GPU: {0} | vendor={1} | type={2} | driver={3}" -f $gpu.Name,$gpu.Vendor,$gpu.Kind,$gpu.DriverVersion)
     }
+    Write-Host "CPU: $($performance.CpuName) | cores=$($performance.PhysicalCores) | threads=$($performance.LogicalProcessors)"
+    Write-Host "RAM: $($performance.RamGB) GB | profile=$($performance.Tier)"
+    Write-Host "Performance: $($performance.Message)"
     Write-Host "Selected backend: $($decision.Backend)"
     Write-Host "Reason: $($decision.Reason)"
+    if ($decision.PerformanceWarning) { Write-Warning $decision.PerformanceWarning }
 }
