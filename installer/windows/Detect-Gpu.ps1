@@ -11,7 +11,7 @@ function Get-WindowsRelease {
     $caption = [string]$os.Caption
     $build = [int]$os.BuildNumber
 
-    if ($build -lt 10240) { $family = 'unsupported' }
+    if ($build -lt 19045) { $family = 'unsupported' }
     elseif ($build -lt 22000) { $family = 'windows10' }
     else { $family = 'windows11' }
 
@@ -89,7 +89,7 @@ function Get-BackendDecision($Windows, $Gpus) {
             try {
                 $null = & $smi.Source --query-gpu=name --format=csv,noheader 2>$null
                 if ($LASTEXITCODE -eq 0) {
-                    return [pscustomobject]@{ Backend='cuda'; Reason='NVIDIA driver and nvidia-smi are available.'; AccelerationPossible=$true }
+                    return [pscustomobject]@{ Backend='cuda-candidate'; Reason='NVIDIA driver responds. Final CUDA selection must pass the PyTorch runtime probe.'; AccelerationPossible=$false }
                 }
             } catch {}
         }
@@ -98,13 +98,13 @@ function Get-BackendDecision($Windows, $Gpus) {
 
     if ($amd.Count -gt 0) {
         if ($Windows.Family -eq 'windows11') {
-            return [pscustomobject]@{ Backend='amd-rocm'; Reason='AMD GPU found on Windows 11. Check the exact GPU/driver against the bundled ROCm-PyTorch compatibility list before enabling acceleration.'; AccelerationPossible=$true }
+            return [pscustomobject]@{ Backend='amd-rocm-check'; Reason='AMD GPU found on Windows 11. Exact GPU and driver support must be verified before enabling ROCm; otherwise use CPU.'; AccelerationPossible=$false }
         }
         return [pscustomobject]@{ Backend='cpu'; Reason='AMD GPU found, but the selected ROCm Windows package targets Windows 11. CPU fallback selected on Windows 10.'; AccelerationPossible=$false }
     }
 
     if ($intel.Count -gt 0) {
-        return [pscustomobject]@{ Backend='intel-xpu'; Reason='Intel graphics found. XPU acceleration is conditional on a supported Intel GPU and current driver; installer must retain CPU fallback.'; AccelerationPossible=$true }
+        return [pscustomobject]@{ Backend='intel-xpu-check'; Reason='Intel graphics found. Verify the exact GPU, driver and PyTorch XPU runtime before enabling acceleration; otherwise use CPU.'; AccelerationPossible=$false }
     }
 
     return [pscustomobject]@{ Backend='cpu'; Reason='No supported accelerator detected. CPU mode is available.'; AccelerationPossible=$false }
